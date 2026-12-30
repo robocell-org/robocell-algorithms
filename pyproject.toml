@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools==84.2.1"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "robocell-algorithms"
+version = "0.1.0"
+description = "RoboCell target following, perception and predictive recovery"
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.12"
+dependencies = ["robocell-core>=0.1,<0.2"]
+
+[project.optional-dependencies]
+perception = ["numpy>=1.26", "opencv-python-headless>=4.10,<5"]
+dev = ["build==1.6.1", "PyHamcrest==2.1.0", "pytest==9.2.0", "pytest-eo==0.7.0"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.eo]
+paths = ["src/robocell_algorithms"]
+
+[tool.ruff]
+line-length = 80
