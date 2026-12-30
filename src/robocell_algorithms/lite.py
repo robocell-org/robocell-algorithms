@@ -30,14 +30,13 @@ from robocell_algorithms.detection.recent import OBSERVATION
 from robocell_algorithms.following.clearance import Clearance
 from robocell_algorithms.following.continuation import ForecastFactory
 from robocell_algorithms.following.floor import Floor
-from robocell_algorithms.following.junction import Junction
-from robocell_algorithms.following.lookout import Lookout
 from robocell_algorithms.following.motion import Motion
 from robocell_algorithms.following.reach import Reach
 from robocell_algorithms.following.recovery import Recovery
 from robocell_algorithms.following.revolution import (
     Revolution,
 )
+from robocell_algorithms.following.route import Route
 from robocell_algorithms.following.search import Search
 from robocell_algorithms.following.search_session import Session
 from robocell_algorithms.following.sightline import Sightline
@@ -382,18 +381,9 @@ class _Map(_Projection):
         origin = grid["origin"]()
         trail = tuple(self.cell(p) for _, p in Motion(history).continuous())
         robot = self.cell(pose.robot())
-        reason, points, area = Junction(
-            cells, grid["width"], grid["resolution"], robot
-        ).resolve(trail)
-        if reason in {"passage", "frontier"} and not self.clearance(area).safe(
-            trail[-1]
-        ):
-            lookout = Lookout(
-                Floor(cells, grid["width"]), grid["resolution"], robot
-            )
-            reason, points, area = lookout.observe(
-                trail, lookout.reached(), approach=True
-            )
+        reason, points, area = Route(
+            cells, grid["width"], grid["resolution"], self.cell
+        ).resolve(trail, robot)
         return (
             (
                 (

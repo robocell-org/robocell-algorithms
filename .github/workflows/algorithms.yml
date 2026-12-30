@@ -27,7 +27,7 @@ jobs:
       - name: Exercise both policies without perception or simulators
         run: |
           python -m pip install pytest==9.2.0 PyHamcrest==2.1.0
-          python -m pytest -q tests/test_lite.py tests/test_following_recovery.py
+          python -m pytest -q tests/test_lite.py tests/test_following_recovery.py tests/test_route.py tests/test_revolution.py
       - name: Check all modules including image processing
         run: |
           wheel=(dist/*.whl)

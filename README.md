@@ -71,6 +71,11 @@ duration cannot establish a full revolution.
   timestamped odometry sightings and call `advance` on each decision tick.
   Use `mapped=True` for Search with a viewpoint callback. Use
   `mapped="predictive"` to receive the same track for predictive recovery.
+- `following.route.Route(cells, width, resolution, cell).resolve(trail, robot)`
+  selects Predictive candidate cells and an allowed region for an observed
+  grid. Supply a validated row-major grid, the world-to-cell conversion
+  and a trail and robot position in grid cells. Coordinate transforms,
+  sensor validation and path execution remain with each adapter.
 - `following.recovery.Recovery(loss).update(plans, track, snapshot, timing)`
   accepts a Core `Plans` implementation for cancellable target paths. The
   snapshot carries occupancy, odometry-to-map and base transforms, and the
