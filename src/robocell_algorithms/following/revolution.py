@@ -1,23 +1,26 @@
 """One physical turn within the original loss window."""
 
 from dataclasses import dataclass
-from math import isclose, remainder, tau
+from math import isclose, remainder, sqrt, tau
 from typing import Protocol, Self, final, override
 
+from robocell_core.limits import Limits
 from robocell_core.predicting import Episode
 
 from robocell_algorithms.detection.recent import OBSERVATION
 
 SPEED = 1.0
 ACCELERATION = 1.0
-_DURATION = (tau / SPEED + SPEED / ACCELERATION) * 1_000_000_000
+DEFAULT = Limits(0.22, SPEED, ACCELERATION)
 
 
 class _Turning(Protocol):
     """Measure physical progress and bound observation time."""
 
     def advance(self, stamp: int, yaw: float) -> Self: ...
-    def possible(self, now: int, deadline: int) -> bool: ...
+    def possible(
+        self, now: int, deadline: int, limits: Limits = DEFAULT
+    ) -> bool: ...
     def complete(self) -> bool: ...
     def expired(self, now: int, deadline: int) -> bool: ...
     def visible(self, stamp: int, now: int, owner: Episode) -> bool: ...
@@ -48,9 +51,15 @@ class Revolution(_Turning):
         return self._end >= 0
 
     @override
-    def possible(self, now: int, deadline: int) -> bool:
+    def possible(
+        self, now: int, deadline: int, limits: Limits = DEFAULT
+    ) -> bool:
         """Budget cruise plus the two half-ramp losses at configured limits."""
-        return deadline - now >= _DURATION and not self.expired(now, deadline)
+        profile = limits()
+        acceleration = profile["acceleration"]
+        peak = min(profile["angular"], sqrt(tau * acceleration))
+        duration = (tau / peak + peak / acceleration) * 1_000_000_000
+        return deadline - now >= duration and not self.expired(now, deadline)
 
     @override
     def expired(self, now: int, deadline: int) -> bool:

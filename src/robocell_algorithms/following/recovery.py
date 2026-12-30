@@ -1,7 +1,7 @@
 """Progress from one camera capture through successive mapped passages."""
 
 from dataclasses import dataclass
-from math import atan2, ceil, cos, dist, remainder, sin, tau
+from math import cos, dist, remainder, sin, tau
 from typing import Protocol, final, override
 
 from robocell_core.estimating import Estimate
@@ -26,10 +26,9 @@ from robocell_algorithms.following.continuation import (
 )
 from robocell_algorithms.following.floor import Floor
 from robocell_algorithms.following.forecast import Forecast
-from robocell_algorithms.following.lookout import Lookout
 from robocell_algorithms.following.motion import Motion
+from robocell_algorithms.following.reach import Reach
 from robocell_algorithms.following.settled import Settled
-from robocell_algorithms.following.waypoint import Waypoint
 
 _CHANGE = 0.01
 
@@ -386,7 +385,7 @@ class _Choice(_Selection):
     ) -> Decision:
         mode = self._scene[2][0]
         path, reason = version[3]
-        reach = _Reach(self._scene, self._robot)
+        reach = Reach(self._scene, self._robot)
         forecast = (
             model.project(factory, path, (candidate[0], self._robot), reach)
             if reason == "planned"
@@ -404,50 +403,3 @@ class _Choice(_Selection):
             chosen,
             forecast,
         )
-
-
-class _Reachable(Protocol):
-    """Reuse the known floor beneath the robot and check camera rays."""
-
-    def observe(
-        self, model: Continuation, point: Point, first: Point
-    ) -> Goal: ...
-    def __call__(self, point: Point) -> bool: ...
-
-
-@final
-@dataclass(frozen=True)
-class _Reach(_Reachable):
-    """Require the same physical margin as the observation viewpoint."""
-
-    _scene: Scene
-    _robot: Point
-
-    @override
-    def observe(self, model: Continuation, point: Point, first: Point) -> Goal:
-        (cells, width, spacing, _), (forward, _, cell, last), (_, _, area) = (
-            self._scene
-        )
-        floor = Floor(cells, width)
-        position = cell(point)
-        if floor.clear(position, cell(last)):
-            return model.inspect(point, last)
-        trail = cell(forward(first)), cell(last)
-        focus = Lookout(floor, spacing, cell(self._robot)).focus(
-            position, trail, area
-        )
-        return (
-            (point, atan2(focus[0][1] - position[1], focus[0][0] - position[0]))
-            if focus
-            else ()
-        )
-
-    @override
-    def __call__(self, point: Point) -> bool:
-        (cells, width, spacing, _), (_, _, cell, _), (mode, _, area) = (
-            self._scene
-        )
-        floor = Floor(cells, width)
-        if mode != "observation":
-            area = Lookout(floor, spacing, cell(self._robot)).reached()
-        return Waypoint(area, spacing).fits(cell(point), ceil(0.19 / spacing))

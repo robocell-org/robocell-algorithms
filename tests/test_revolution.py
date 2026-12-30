@@ -4,6 +4,7 @@ import math
 
 import pytest
 from hamcrest import assert_that, equal_to
+from robocell_core.limits import Limits
 
 from robocell_algorithms.following.revolution import Revolution
 
@@ -42,4 +43,19 @@ def test_stale_odometry_ends_a_partial_turn() -> None:
         Revolution(950, 1.83).expired(500_000_951, 2_500_000_000),
         equal_to(obj=True),
         "A missing odometry stream did not stop the turn",
+    )
+
+
+@pytest.mark.parametrize(
+    ("angular", "acceleration", "seconds", "expected"),
+    [(0.8, 2, 8.25, False), (0.8, 2, 8.26, True), (2, 0.1, 16, True)],
+)
+def test_a_turn_budgets_the_reachable_peak_speed(
+    angular: float, acceleration: float, seconds: float, *, expected: bool
+) -> None:
+    limits = Limits(0.18, angular, acceleration)
+    assert_that(
+        Revolution(1, 0.57).possible(1, 1 + round(seconds * 1e9), limits),
+        equal_to(expected),
+        "The deadline did not account for the configured acceleration",
     )

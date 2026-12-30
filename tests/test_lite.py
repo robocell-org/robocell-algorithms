@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import replace
 from math import pi
 
 import pytest
 from hamcrest import assert_that, equal_to
 from robocell_core import contracts as c
+from robocell_core.limits import Limits
+from robocell_core.searching import Point, Trail
 
+from robocell_algorithms.following.forecast import Forecast
 from robocell_algorithms.following.search import Search
 from robocell_algorithms.following.search_session import Session
-from robocell_algorithms.lite import Lite
+from robocell_algorithms.lite import Lite, Strategy
 
 
 def corridor(*, fork: bool = False) -> c.Map:
@@ -117,7 +121,7 @@ def test_expired_requests_require_reset(*, predictive: bool) -> None:
     )
 
 
-def loss(floor: c.Map, *, predictive: bool = True) -> Lite:
+def loss(floor: c.Map, *, predictive: bool | Strategy = True) -> Lite:
     """Lose a moving marker before reaching the intersection."""
     policy = Lite("blue", predictive)
     policy.reset()
@@ -230,4 +234,121 @@ def test_only_delivered_frames_reach_search() -> None:
         ],
         equal_to(["Hold", "Hold"]),
         "Search did not validate the delivery and capture times",
+    )
+
+
+def shifted(
+    path: Trail,
+    trail: Trail,
+    distance: float,
+    reachable: Callable[[Point], bool],
+) -> Forecast:
+    """Shorten the unobserved route and place the viewpoint closer to capture."""
+    return Forecast(((0.5, 0), *path[1:]), trail, distance, reachable)
+
+
+def short(
+    path: Trail,
+    trail: Trail,
+    distance: float,
+    reachable: Callable[[Point], bool],
+) -> Forecast:
+    """Support today's estimate but exhaust the route before the next tick."""
+    return Forecast((path[0], (1.65, 0)), trail, distance, reachable)
+
+
+def test_the_model_controls_both_steering_and_the_next_estimate() -> None:
+    floor = corridor()
+    strategy = Strategy("Predictive", Limits(0.22, 0.8, 2), shifted)
+    action = loss(floor, predictive=strategy).step(tick(1, floor))()
+    (prediction,) = action["diagnostics"]()["predictions"]
+    assert_that(
+        (action["command"], prediction()["forecasts"]),
+        equal_to((c.Command(0, 0), (c.Forecast(1.2, c.Point(1.3, 0)),))),
+        "The chosen forecast did not determine both command and projection",
+    )
+
+
+def test_a_short_forecast_cannot_borrow_the_default_projection() -> None:
+    floor = corridor()
+    strategy = Strategy("Predictive", Limits(0.22, 0.8, 2), short)
+    action = loss(floor, predictive=strategy).step(tick(1, floor))()
+    (prediction,) = action["diagnostics"]()["predictions"]
+    assert_that(
+        (prediction()["exhausted"], prediction()["forecasts"]),
+        equal_to((False, ())),
+        "A model with insufficient range did not withhold the next estimate",
+    )
+
+
+@pytest.mark.parametrize("fork", [True, False])
+@pytest.mark.parametrize("predictive", [True, False])
+def test_named_strategies_match_the_original_dropouts_and_reset(
+    *, fork: bool, predictive: bool
+) -> None:
+    floor = corridor(fork=fork)
+    strategy = Strategy("Predictive" if predictive else "Search")
+    named = loss(floor, predictive=strategy)
+    default = loss(floor, predictive=predictive)
+    ticks = (
+        tick(1, floor),
+        tick(1.3, floor),
+        tick(1.4, floor, (1.3, "blue", 2)),
+    )
+    actions = tuple(map(named.step, ticks))
+    named.reset()
+    assert_that(
+        (actions, named.step(tick(1, floor))),
+        equal_to(
+            (
+                tuple(map(default.step, ticks)),
+                Lite("blue", predictive).step(tick(1, floor)),
+            )
+        ),
+        "Named recovery did not match the original decisions or clear history",
+    )
+
+
+@pytest.mark.parametrize(("now", "expected"), [(8.1, 0.8), (8.2, 0.0)])
+def test_a_scan_starts_only_when_both_ramps_fit_the_remaining_loss(
+    now: float, expected: float
+) -> None:
+    floor = corridor(fork=True)
+    strategy = Strategy("Predictive", Limits(0.22, 0.8, 2))
+    policy = loss(floor, predictive=strategy)
+    assert_that(
+        policy.step(tick(now, floor))()["command"],
+        equal_to(c.Command(0, expected)),
+        "Scan admission did not include both ramps before capture plus 16 s",
+    )
+
+
+def test_a_stationary_robot_cannot_complete_a_rate_limited_scan() -> None:
+    floor = corridor(fork=True)
+    strategy = Strategy("Predictive", Limits(0.22, 0.8, 2))
+    policy = loss(floor, predictive=strategy)
+    assert_that(
+        [policy.step(tick(t, floor))()["command"] for t in (1, 10, 16.4)],
+        equal_to([c.Command(0, 0.8), c.Command(0, 0.8), c.Command(0, 0)]),
+        "The stalled turn did not continue until the original deadline",
+    )
+
+
+def test_a_rate_limited_scan_requires_a_measured_turn() -> None:
+    floor = corridor(fork=True)
+    strategy = Strategy("Predictive", Limits(0.22, 0.8, 2))
+    policy = loss(floor, predictive=strategy)
+    commands = [
+        policy.step(
+            replace(
+                tick(1.0 + index * 0.5, floor),
+                _pose=c.Pose(0, 0, index * pi / 8),
+            )
+        )()["command"]()["angular"]
+        for index in range(18)
+    ]
+    assert_that(
+        commands,
+        equal_to([0.8] * 16 + [0, 0]),
+        "The slower scan did not stop after one measured revolution",
     )
