@@ -4,12 +4,12 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "robocell-algorithms"
-version = "0.1.0"
+version = "0.1.1"
 description = "RoboCell target following, perception and predictive recovery"
 readme = "README.md"
 license = "Apache-2.0"
 requires-python = ">=3.12"
-dependencies = ["robocell-core>=0.1,<0.2"]
+dependencies = ["robocell-core>=0.1.1,<0.2"]
 
 [project.optional-dependencies]
 perception = ["numpy>=1.26", "opencv-python-headless>=4.10,<5"]

@@ -3,11 +3,12 @@
 from dataclasses import dataclass, field
 from functools import partial
 from itertools import starmap
-from math import atan2, cos, dist, floor, hypot, remainder, sin, tau
+from math import atan2, cos, dist, floor, remainder, sin, tau
 from typing import Protocol, final, override
 
 from robocell_core import contracts as c
 from robocell_core.forecasting import Goal, Prediction
+from robocell_core.limits import Limits
 from robocell_core.passages import Region
 from robocell_core.recovering import (
     Loss,
@@ -27,14 +28,14 @@ from robocell_core.space import Cell
 
 from robocell_algorithms.detection.recent import OBSERVATION
 from robocell_algorithms.following.clearance import Clearance
+from robocell_algorithms.following.continuation import ForecastFactory
 from robocell_algorithms.following.floor import Floor
-from robocell_algorithms.following.forecast import Forecast
 from robocell_algorithms.following.junction import Junction
 from robocell_algorithms.following.lookout import Lookout
 from robocell_algorithms.following.motion import Motion
+from robocell_algorithms.following.reach import Reach
 from robocell_algorithms.following.recovery import Recovery
 from robocell_algorithms.following.revolution import (
-    SPEED,
     Revolution,
 )
 from robocell_algorithms.following.search import Search
@@ -42,7 +43,10 @@ from robocell_algorithms.following.search_session import Session
 from robocell_algorithms.following.sightline import Sightline
 from robocell_algorithms.following.viewpoint import Vantage
 from robocell_algorithms.latest import Latest
+from robocell_algorithms.strategy import Settings, Strategy
 from robocell_algorithms.unreachable import UnreachableError
+
+__all__ = ("Lite", "Strategy")
 
 _TIMEOUT = 16_000_000_000
 _DISTANCE = 1.0
@@ -61,30 +65,38 @@ class Lite(c.Policy):
     """Run one marker request until expiry or a simulator reset."""
 
     _marker: str
-    _predictive: bool
-    _state: Latest[_State] = field(default_factory=Latest, init=False)
+    _predictive: bool | Strategy
+    _state: Latest[tuple[Settings, _State]] = field(
+        default_factory=Latest, init=False
+    )
 
     @override
     def reset(self) -> None:
+        strategy = self._predictive
+        if strategy is True or strategy is False:
+            strategy = Strategy("Predictive" if strategy else "Search")
         session = Session(Search(_TIMEOUT)).enable(b"lite", 0)
-        self._state.write((0, session, (), ((), ())))
+        self._state.write((strategy(), (0, session, (), ((), ()))))
 
     @override
     def step(self, observation: c.Observation) -> c.Action:
         if not self._state.read():
             self.reset()
-        previous, session, last, attempt = self._state.read()[0]
+        settings, (previous, session, last, attempt) = self._state.read()[0]
         now = round(observation()["time"] * 1e9)
         tick = _Tick(
             self._marker,
-            self._predictive,
-            (_Map(observation()["map"]), _Pose(observation()["pose"])),
+            settings,
+            (
+                _Map(observation()["map"]),
+                _Pose(observation()["pose"], settings[1]),
+            ),
             now,
         )
         session, last = tick.receive(session, last, observation()["samples"])
         session, event = tick.advance(session)
         updated, action = tick.decide((previous, session, last, attempt), event)
-        self._state.write((now, session, last, updated))
+        self._state.write((settings, (now, session, last, updated)))
         return action
 
 
@@ -104,7 +116,7 @@ class _Tick(_Decision):
     """Connect new sightings and the current map to a single request."""
 
     _marker: str
-    _predictive: bool
+    _strategy: Settings
     _view: tuple["_Map", "_Pose"]
     _now: int
 
@@ -131,7 +143,7 @@ class _Tick(_Decision):
             )
             if matches:
                 last = stamp, (matches[0]()["x"], matches[0]()["y"])
-                session = session.remember(*last, strict=self._predictive)
+                session = session.remember(*last, strict=self._strategy[0])
         return session, last
 
     @override
@@ -141,7 +153,7 @@ class _Tick(_Decision):
                 self._now,
                 _DISTANCE,
                 partial(self._view[0].locate, self._view[1]),
-                mapped="predictive" if self._predictive else True,
+                mapped="predictive" if self._strategy[0] else True,
             )
         except UnreachableError:
             return session, ("wait",)
@@ -151,7 +163,7 @@ class _Tick(_Decision):
         previous, session, last, attempt = state
         if event[0] == "predict":
             return _Predictive(self._view, self._marker, self._now, previous)(
-                event[1], event[2], attempt
+                event[1], event[2], attempt, self._strategy
             )
         goal: Goal
         mode, goal = "Hold", ()
@@ -182,7 +194,7 @@ class _Predictive:
     _previous: int
 
     def __call__(
-        self, owner: bytes, track: Track, attempt: _Attempt
+        self, owner: bytes, track: Track, attempt: _Attempt, strategy: Settings
     ) -> _Result:
         stamp = track[0][-1][0]
         loss: Loss = attempt[0] or (
@@ -191,7 +203,7 @@ class _Predictive:
             (0, (), (), ((), "new")),
             (self._now, (), ()),
         )
-        loss, (_, choice, goal, forecast) = Recovery(loss).update(
+        loss, (_, choice, goal, forecast) = Recovery(loss, strategy[2]).update(
             _Paths(self._view[0]),
             track,
             self._view[0].snapshot(track[0], self._view[1]),
@@ -200,11 +212,12 @@ class _Predictive:
         turn = self._view[1].sweep(choice, attempt[1], (self._now, loss[0][2]))
         if turn:
             return (loss, turn), c.Action(
-                c.Command(0, SPEED), c.Diagnostics("Scan", self._marker)
+                c.Command(0, strategy[1]()["angular"]),
+                c.Diagnostics("Scan", self._marker),
             )
-        predictions = _Evidence(track, loss[2][3][0])(
-            forecast, 2 * self._now - self._previous
-        )
+        predictions = _Evidence(
+            track, loss, self._view[1].robot(), strategy[2]
+        )(forecast, 2 * self._now - self._previous)
         mode = (
             "Predict"
             if predictions and not predictions[0]()["exhausted"]
@@ -222,26 +235,30 @@ class _Evidence:
     """Project one more tick along the same validated target path."""
 
     _track: Track
-    _path: Trail
+    _loss: Loss
+    _robot: Point
+    _factory: ForecastFactory
 
     def __call__(
         self, prediction: Prediction, future: int
     ) -> tuple[c.Prediction, ...]:
-        if not prediction:
+        _, scene, _, (path, _) = self._loss[2]
+        if not prediction or not scene:
             return ()
-        exhausted = prediction[2] > 0 or prediction[0] == self._path[-1]
+        exhausted = prediction[2] > 0 or prediction[0] == path[-1]
         estimates: tuple[c.Forecast, ...] = ()
-        motion = Motion(self._track[0])()
-        if motion and not exhausted:
-            travel = hypot(*motion[2]) * ((future - motion[0]) / 1e9)
-            route, remaining = Forecast(
-                self._path, self._track[1], _DISTANCE, lambda _: True
-            ).locate(travel)
-            if remaining == 0:
-                estimates = (c.Forecast(future / 1e9, c.Point(*route[-1])),)
+        if not exhausted:
+            model = self._factory(
+                path, self._track[1], _DISTANCE, Reach(scene, self._robot)
+            )
+            projected = model.predict(
+                Motion(self._track[0])(), future, self._robot
+            )
+            if projected and projected[2] == 0:
+                estimates = (c.Forecast(future / 1e9, c.Point(*projected[0])),)
         return (
             c.Prediction(
-                tuple(starmap(c.Point, self._path)),
+                tuple(starmap(c.Point, path)),
                 estimates,
                 _validated=True,
                 _exhausted=exhausted,
@@ -266,6 +283,7 @@ class _Pose(_Steering):
     """Steer towards the selected goal before aligning the camera."""
 
     _pose: c.Pose
+    _limits: Limits
 
     @override
     def sweep(
@@ -274,7 +292,7 @@ class _Pose(_Steering):
         now, deadline = timing
         if choice == "scan":
             sweep = Revolution(now, self._pose()["yaw"])
-            turn = sweep if sweep.possible(now, deadline) else ()
+            turn = sweep if sweep.possible(now, deadline, self._limits) else ()
         if turn:
             turn = turn.advance(now, self._pose()["yaw"])
         return turn if turn and not turn.complete() else ()
@@ -303,12 +321,14 @@ class _Pose(_Steering):
             if distance > _RADIUS
             else remainder(yaw - self._pose()["yaw"], tau)
         )
+        bounds = self._limits()
+        angular = min(0.8, bounds["angular"])
         linear = (
-            min(0.22, distance)
+            min(0.22, bounds["linear"], distance)
             if distance > _RADIUS and abs(angle) < _BEARING
             else 0
         )
-        return c.Command(linear, max(-0.8, min(0.8, 2 * angle)))
+        return c.Command(linear, max(-angular, min(angular, 2 * angle)))
 
 
 class _Projection(Protocol):
